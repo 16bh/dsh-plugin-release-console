@@ -55,15 +55,19 @@ window.__ModuleLoader__.load({
         if (!modelScope.sessions.list.getSnapshot().ids.includes(sessionId)) sessionId = null
       }
       if (sessionId && modelScope.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) sessionId = null
-      if (sessionId) return sessionId
+      if (sessionId) return { sessionId, created: false }
       const workspace = await modelScope.workspaces.initializeDefault()
       sessionId = await modelScope.sessions.create({ workspaceId: workspace.workspaceId })
       await api({ action: 'bind-session', name: repo.name, sessionId })
-      return sessionId
+      return { sessionId, created: true }
     }
 
     async function analyzeInDsh(repo) {
-      const sessionId = await analysisSession(repo)
+      const { sessionId, created } = await analysisSession(repo)
+      if (!created && repo.suggestion === 'none') {
+        modelScope.uiWorkspace.openSession(sessionId)
+        return
+      }
       const commits = repo.sinceTag.length ? repo.sinceTag.map((subject, index) => `${index + 1}. ${subject}`).join('\n') : '无'
       const worktree = repo.files?.length ? repo.files.map(file => `${file.code} ${file.path}`).join('\n') : '干净'
       const identity = repo.identity || {}

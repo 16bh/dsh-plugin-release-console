@@ -46,7 +46,7 @@ function parseRemote(remote) {
 
 async function resolveOwner() {
   if (ownerOverride) return ownerOverride
-  const login = await optional(root, 'gh', ['api', 'user', '--jq', '.login'])
+  const login = await optional(root, 'gh', ['auth', 'status', '--json', 'hosts', '--jq', '.hosts."github.com"[] | select(.active == true) | .login'])
   return /^[a-zA-Z0-9-]{1,39}$/.test(login) ? login : ''
 }
 
@@ -98,7 +98,7 @@ async function statusFiles(cwd) {
   return files
 }
 
-async function auditRepository(cwd, packageJson, targetOwner) {
+async function auditRepository(cwd, packageJson, targetOwner, { includeRelease = false } = {}) {
   const remote = await optional(cwd, 'git', ['remote', 'get-url', 'origin'])
   const parsedRemote = parseRemote(remote)
   if (remote && !parsedRemote) return null
@@ -120,7 +120,7 @@ async function auditRepository(cwd, packageJson, targetOwner) {
     ahead = Number.isFinite(counts[1]) ? counts[1] : null
   }
   let release = null
-  if (parsedRemote) {
+  if (parsedRemote && includeRelease) {
     try { release = JSON.parse(await command(cwd, 'gh', ['release', 'view', '--json', 'tagName,isDraft,isPrerelease,assets,url'])) } catch { /* optional */ }
   }
   const assetName = parsedRemote ? `${parsedRemote.repo}.tgz` : null
@@ -181,18 +181,18 @@ async function listRepositories(targetOwner) {
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
-async function repository(name) {
+async function repository(name, options) {
   if (!/^dsh-[a-z0-9-]+$/.test(name)) fail('invalid-repository')
   const cwd = resolve(root, name)
   if (dirname(cwd) !== root) fail('invalid-repository')
   const packageJson = JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8'))
-  const value = await auditRepository(cwd, packageJson, await resolveOwner())
+  const value = await auditRepository(cwd, packageJson, await resolveOwner(), options)
   if (!value || value.name !== name) fail('invalid-repository')
   return { cwd, packageJson, value }
 }
 
 async function details(name) {
-  const { cwd, value } = await repository(name)
+  const { cwd, value } = await repository(name, { includeRelease: true })
   const state = await readState()
   const diff = value.files.length ? await optional(cwd, 'git', ['diff', '--stat', 'HEAD', '--', ...value.files.map(item => item.path)]) : ''
   const patches = {}
