@@ -7,6 +7,7 @@
 - 动态扫描本地 DSH 插件仓库。
 - 无远端的本地开发插件也会显示，并标记为“未配置”；已配置但不属于目标 GitHub owner 的仓库仍会忽略。
 - 展示工作区、上游、最新发布版本、发布后的提交和 Latest Release 状态。
+- 校验每个仓库是否显式设置了与 GitHub owner 匹配的仓库级 Git 身份和 noreply 邮箱。
 - 解释“改了什么”以及为什么建议本次发版或合并到下版。
 - 每个插件绑定一个 DSH 会话，让当前 DSH Agent 根据最新仓库状态继续分析、提交、推送或发版。
 - 对无远端插件，维护会话会先询问创建 GitHub 仓库或绑定已有仓库，再继续推送或发版。
@@ -26,6 +27,4 @@
 dsh plugin --profile desktop add /path/to/dsh-plugin-release-console
 ```
 
-默认扫描 `~/Documents/deepseek-harness/plugins`。可通过 `DSH_PLUGIN_ROOT` 和 `DSH_PLUGIN_RELEASE_OWNER` 覆盖扫描根目录与 GitHub owner。
-
-默认只展示 GitHub owner 为 `16bh` 的仓库；可通过 `DSH_PLUGIN_RELEASE_OWNER` 覆盖。
+默认扫描 `~/Documents/deepseek-harness/plugins`。GitHub owner 优先读取 `DSH_PLUGIN_RELEASE_OWNER`，否则读取当前 `gh` 登录账号；两者都不可用时不按 owner 过滤，但会把身份标记为无法确认。可通过 `DSH_PLUGIN_ROOT` 覆盖扫描根目录，通过 `DSH_PLUGIN_RELEASE_EMAIL` 指定非标准的预期 noreply 邮箱。

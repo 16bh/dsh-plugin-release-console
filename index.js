@@ -9,7 +9,8 @@ export const inject = ['webServer', 'connection']
 
 const runFile = promisify(execFile)
 const route = '/dsh-plugin-release-console/api'
-const owner = process.env.DSH_PLUGIN_RELEASE_OWNER?.trim() || '16bh'
+const ownerOverride = process.env.DSH_PLUGIN_RELEASE_OWNER?.trim() || ''
+const emailOverride = process.env.DSH_PLUGIN_RELEASE_EMAIL?.trim() || ''
 const root = resolve(process.env.DSH_PLUGIN_ROOT?.trim() || join(homedir(), 'Documents', 'deepseek-harness', 'plugins'))
 const stateDir = resolve(process.env.DSH_PLUGIN_RELEASE_CONSOLE_DIR?.trim() || join(homedir(), '.dsh', 'plugin-release-console'))
 const stateFile = join(stateDir, 'state.json')
@@ -43,6 +44,32 @@ function parseRemote(remote) {
   return match ? { owner: match[1], repo: match[2] } : null
 }
 
+async function resolveOwner() {
+  if (ownerOverride) return ownerOverride
+  const login = await optional(root, 'gh', ['api', 'user', '--jq', '.login'])
+  return /^[a-zA-Z0-9-]{1,39}$/.test(login) ? login : ''
+}
+
+function validNoreply(email, expectedOwner) {
+  if (!email || !expectedOwner) return false
+  if (emailOverride) return email.toLowerCase() === emailOverride.toLowerCase()
+  const escaped = expectedOwner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`^(?:\\d+\\+)?${escaped}@users\\.noreply\\.github\\.com$`, 'i').test(email)
+}
+
+async function gitIdentity(cwd, expectedOwner) {
+  const localName = await optional(cwd, 'git', ['config', '--local', '--get', 'user.name'])
+  const localEmail = await optional(cwd, 'git', ['config', '--local', '--get', 'user.email'])
+  const effectiveName = await optional(cwd, 'git', ['config', '--get', 'user.name'])
+  const effectiveEmail = await optional(cwd, 'git', ['config', '--get', 'user.email'])
+  const status = !expectedOwner ? 'unknown' : !localName || !localEmail ? 'missing-local'
+    : localName.toLowerCase() !== expectedOwner.toLowerCase() || !validNoreply(localEmail, expectedOwner) ? 'mismatch' : 'ok'
+  return {
+    status, localName, localEmail, effectiveName, effectiveEmail, expectedOwner,
+    expectedEmail: emailOverride || `${expectedOwner || '<owner>'}@users.noreply.github.com`,
+  }
+}
+
 function semver(value) {
   const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(value || '')
   return match ? match.slice(1).map(Number) : null
@@ -71,10 +98,12 @@ async function statusFiles(cwd) {
   return files
 }
 
-async function auditRepository(cwd, packageJson) {
+async function auditRepository(cwd, packageJson, targetOwner) {
   const remote = await optional(cwd, 'git', ['remote', 'get-url', 'origin'])
   const parsedRemote = parseRemote(remote)
-  if (remote && (!parsedRemote || parsedRemote.owner.toLowerCase() !== owner.toLowerCase())) return null
+  if (remote && !parsedRemote) return null
+  if (parsedRemote && targetOwner && parsedRemote.owner.toLowerCase() !== targetOwner.toLowerCase()) return null
+  const identity = await gitIdentity(cwd, parsedRemote?.owner || targetOwner)
   const branch = await optional(cwd, 'git', ['branch', '--show-current']) || '(detached)'
   const head = await command(cwd, 'git', ['rev-parse', 'HEAD'])
   const files = await statusFiles(cwd)
@@ -97,6 +126,9 @@ async function auditRepository(cwd, packageJson) {
   const assetName = parsedRemote ? `${parsedRemote.repo}.tgz` : null
   const blockers = []
   if (!parsedRemote) blockers.push('尚未配置 GitHub origin')
+  if (identity.status === 'unknown') blockers.push('无法确定 GitHub owner，不能验证 Git 身份')
+  if (identity.status === 'missing-local') blockers.push(`未设置仓库级 Git 身份（当前生效：${identity.effectiveName || '未设置'} <${identity.effectiveEmail || '未设置'}>）`)
+  if (identity.status === 'mismatch') blockers.push(`仓库级 Git 身份不匹配（当前：${identity.localName} <${identity.localEmail}>；预期 owner：${identity.expectedOwner}）`)
   if (!tag) blockers.push('尚无版本 tag')
   if (tag && tag.replace(/^v/, '') !== packageJson.version) blockers.push('package.json 与最新 tag 版本不一致')
   if (behind > 0) blockers.push(`落后远端 ${behind} 个提交`)
@@ -107,7 +139,7 @@ async function auditRepository(cwd, packageJson) {
   return {
     name: packageJson.name, version: packageJson.version, branch, head, remote,
     repo: parsedRemote ? `${parsedRemote.owner}/${parsedRemote.repo}` : null, files, dirty: files.length,
-    tag, tagSha, sinceTag: subjects, releaseDiff, types, ahead, behind, release, blockers, suggestion,
+    tag, tagSha, sinceTag: subjects, releaseDiff, types, ahead, behind, release, identity, blockers, suggestion,
     revision: revisionOf([head, JSON.stringify(files), String(ahead), String(behind), tag, packageJson.version]),
   }
 }
@@ -133,7 +165,7 @@ function writeState(value) {
   return task
 }
 
-async function listRepositories() {
+async function listRepositories(targetOwner) {
   const state = await readState()
   const entries = await readdir(root, { withFileTypes: true })
   const values = await Promise.all(entries.filter(entry => entry.isDirectory()).map(async entry => {
@@ -142,7 +174,7 @@ async function listRepositories() {
       const packageJson = JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8'))
       if (!packageJson?.dsh?.bundle || !packageJson.name || !packageJson.version) return null
       await command(cwd, 'git', ['rev-parse', '--show-toplevel'])
-      return await auditRepository(cwd, packageJson)
+      return await auditRepository(cwd, packageJson, targetOwner)
     } catch { return null }
   }))
   return values.filter(Boolean).map(value => ({ ...value, sessionId: state.bindings[value.name] || null }))
@@ -154,7 +186,7 @@ async function repository(name) {
   const cwd = resolve(root, name)
   if (dirname(cwd) !== root) fail('invalid-repository')
   const packageJson = JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8'))
-  const value = await auditRepository(cwd, packageJson)
+  const value = await auditRepository(cwd, packageJson, await resolveOwner())
   if (!value || value.name !== name) fail('invalid-repository')
   return { cwd, packageJson, value }
 }
@@ -202,7 +234,11 @@ export function apply(ctx) {
         send(res, 403, { error: 'forbidden' }); return
       }
       try {
-        if (req.method === 'GET') { send(res, 200, { root: basename(root), owner, repositories: await listRepositories() }); return }
+        if (req.method === 'GET') {
+          const owner = await resolveOwner()
+          send(res, 200, { root: basename(root), owner: owner || null, repositories: await listRepositories(owner) })
+          return
+        }
         if (req.method !== 'POST') { send(res, 405, { error: 'method-not-allowed' }); return }
         const input = await body(req)
         if (input.action === 'details') { send(res, 200, await details(input.name)); return }
