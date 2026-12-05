@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Plugin Release Console",
+    "description": "Lokale DSH-Plugins prüfen, committen und veröffentlichen.",
+    "detail": "docs/DETAIL.md"
+  }
+}

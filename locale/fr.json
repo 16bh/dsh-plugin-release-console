@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Console de publication des plugins",
+    "description": "Auditez, validez et publiez les plugins DSH locaux.",
+    "detail": "docs/DETAIL.md"
+  }
+}

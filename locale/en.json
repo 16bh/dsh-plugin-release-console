@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Plugin Release Console",
+    "description": "Audit, commit, and release local DSH plugins.",
+    "detail": "docs/DETAIL.md"
+  }
+}

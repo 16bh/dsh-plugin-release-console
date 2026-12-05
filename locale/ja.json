@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "プラグインリリースコンソール",
+    "description": "ローカル DSH プラグインを監査、コミット、公開します。",
+    "detail": "docs/DETAIL.md"
+  }
+}
