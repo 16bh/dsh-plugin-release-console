@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, readdir, rename, writeFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -11,7 +11,9 @@ const runFile = promisify(execFile)
 const route = '/dsh-plugin-release-console/api'
 const owner = process.env.DSH_PLUGIN_RELEASE_OWNER?.trim() || '16bh'
 const root = resolve(process.env.DSH_PLUGIN_ROOT?.trim() || join(homedir(), 'Documents', 'deepseek-harness', 'plugins'))
-const writeQueues = new Map()
+const stateDir = resolve(process.env.DSH_PLUGIN_RELEASE_CONSOLE_DIR?.trim() || join(homedir(), '.dsh', 'plugin-release-console'))
+const stateFile = join(stateDir, 'state.json')
+let stateWrite = Promise.resolve()
 const releaseTypes = new Set(['feat', 'fix', 'perf', 'refactor'])
 const deferredTypes = new Set(['chore', 'docs', 'test', 'style', 'build', 'ci'])
 
@@ -22,9 +24,10 @@ function fail(code, detail) {
 }
 
 async function command(cwd, file, args, options = {}) {
+  const { trim = true, ...execOptions } = options
   try {
-    const result = await runFile(file, args, { cwd, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, ...options })
-    return result.stdout.trim()
+    const result = await runFile(file, args, { cwd, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, ...execOptions })
+    return trim ? result.stdout.trim() : result.stdout
   } catch (error) {
     error.detail = String(error.stderr || error.stdout || error.message).trim().slice(0, 1200)
     throw error
@@ -45,12 +48,6 @@ function semver(value) {
   return match ? match.slice(1).map(Number) : null
 }
 
-function nextPatch(version) {
-  const parsed = semver(version)
-  if (!parsed) fail('invalid-version')
-  return `${parsed[0]}.${parsed[1]}.${parsed[2] + 1}`
-}
-
 function commitType(subject) {
   return /^([a-z]+)(?:\([^)]*\))?!?:/.exec(subject)?.[1] || 'other'
 }
@@ -60,7 +57,7 @@ function revisionOf(parts) {
 }
 
 async function statusFiles(cwd) {
-  const output = await command(cwd, 'git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+  const output = await command(cwd, 'git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { trim: false })
   if (!output) return []
   const entries = output.split('\0').filter(Boolean)
   const files = []
@@ -108,12 +105,33 @@ async function auditRepository(cwd, packageJson) {
     name: packageJson.name, version: packageJson.version, branch, head, remote,
     repo: `${parsedRemote.owner}/${parsedRemote.repo}`, files, dirty: files.length,
     tag, tagSha, sinceTag: subjects, releaseDiff, types, ahead, behind, release, blockers, suggestion,
-    nextVersion: nextPatch(packageJson.version),
     revision: revisionOf([head, JSON.stringify(files), String(ahead), String(behind), tag, packageJson.version]),
   }
 }
 
+async function readState() {
+  try {
+    const value = JSON.parse(await readFile(stateFile, 'utf8'))
+    return value && typeof value.bindings === 'object' && value.bindings ? { bindings: value.bindings } : { bindings: {} }
+  } catch (error) {
+    if (error.code === 'ENOENT') return { bindings: {} }
+    throw error
+  }
+}
+
+function writeState(value) {
+  const task = stateWrite.catch(() => undefined).then(async () => {
+    await mkdir(stateDir, { recursive: true })
+    const temp = `${stateFile}.${process.pid}.tmp`
+    await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+    await rename(temp, stateFile)
+  })
+  stateWrite = task
+  return task
+}
+
 async function listRepositories() {
+  const state = await readState()
   const entries = await readdir(root, { withFileTypes: true })
   const values = await Promise.all(entries.filter(entry => entry.isDirectory()).map(async entry => {
     const cwd = join(root, entry.name)
@@ -124,7 +142,8 @@ async function listRepositories() {
       return await auditRepository(cwd, packageJson)
     } catch { return null }
   }))
-  return values.filter(Boolean).sort((a, b) => a.name.localeCompare(b.name))
+  return values.filter(Boolean).map(value => ({ ...value, sessionId: state.bindings[value.name] || null }))
+    .sort((a, b) => a.name.localeCompare(b.name))
 }
 
 async function repository(name) {
@@ -137,106 +156,22 @@ async function repository(name) {
   return { cwd, packageJson, value }
 }
 
-function validateRevision(value, expected) {
-  if (!expected || value.revision !== expected) fail('state-changed')
-}
-
-function validateFiles(files, available) {
-  if (!Array.isArray(files) || !files.length || files.length > 100) fail('invalid-files')
-  const allowed = new Set(available.map(item => item.path))
-  for (const file of files) if (typeof file !== 'string' || !allowed.has(file) || file.includes('\0')) fail('invalid-files')
-  return [...new Set(files)]
-}
-
 async function details(name) {
   const { cwd, value } = await repository(name)
+  const state = await readState()
   const diff = value.files.length ? await optional(cwd, 'git', ['diff', '--stat', 'HEAD', '--', ...value.files.map(item => item.path)]) : ''
   const patches = {}
   for (const file of value.files.slice(0, 30)) patches[file.path] = (await optional(cwd, 'git', ['diff', '--', file.path])).slice(0, 80_000)
-  return { ...value, diff, patches }
+  return { ...value, sessionId: state.bindings[name] || null, diff, patches }
 }
 
-function queue(name, task) {
-  const previous = writeQueues.get(name) || Promise.resolve()
-  const current = previous.catch(() => undefined).then(task)
-  writeQueues.set(name, current)
-  const cleanup = () => { if (writeQueues.get(name) === current) writeQueues.delete(name) }
-  current.then(cleanup, cleanup)
-  return current
-}
-
-async function checkIdentity(cwd, repo) {
-  const remote = parseRemote(await command(cwd, 'git', ['remote', 'get-url', 'origin']))
-  if (!remote || `${remote.owner}/${remote.repo}` !== repo) fail('remote-changed')
-  const user = await optional(cwd, 'git', ['config', '--local', 'user.name'])
-  const email = await optional(cwd, 'git', ['config', '--local', 'user.email'])
-  if (user !== owner || email !== `13450647+${owner}@users.noreply.github.com`) fail('invalid-identity')
-}
-
-async function pluginCheck(cwd) {
-  const script = join(homedir(), '.cc-switch', 'skills', 'dsh-plugin-dev', 'scripts', 'check-plugin.mjs')
-  const output = await command(cwd, 'node', [script, cwd])
-  if (!output.includes(`PASS ${cwd}`)) fail('plugin-check-failed', output)
-  return output
-}
-
-async function commitAndPush(input) {
-  return queue(input.name, async () => {
-    const { cwd, value } = await repository(input.name)
-    validateRevision(value, input.revision)
-    if (value.branch === '(detached)') fail('detached-head')
-    if (value.behind > 0) fail('behind-remote')
-    const files = validateFiles(input.files, value.files)
-    if (typeof input.message !== 'string' || !/^(feat|fix|perf|refactor|docs|test|build|ci|chore|style)(\([^)]+\))?!?: .{3,100}$/.test(input.message.trim())) fail('invalid-message')
-    await checkIdentity(cwd, value.repo)
-    await pluginCheck(cwd)
-    await command(cwd, 'git', ['add', '--', ...files])
-    await command(cwd, 'git', ['diff', '--cached', '--check'])
-    const staged = await optional(cwd, 'git', ['diff', '--cached', '--stat'])
-    if (!staged) fail('nothing-staged')
-    await command(cwd, 'git', ['commit', '-m', input.message.trim()])
-    try { await command(cwd, 'git', ['push']) } catch (error) { fail('push-failed', error.detail) }
-    const refreshed = await auditRepository(cwd, JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8')))
-    if (refreshed.ahead !== 0 || refreshed.behind !== 0) fail('push-unconfirmed')
-    return { repository: refreshed, staged }
-  })
-}
-
-async function releaseRepository(input) {
-  return queue(input.name, async () => {
-    let { cwd, packageJson, value } = await repository(input.name)
-    validateRevision(value, input.revision)
-    if (value.dirty) fail('dirty-worktree')
-    if (value.ahead !== 0 || value.behind !== 0) fail('remote-not-synced')
-    if (!value.sinceTag.length) fail('no-unreleased-changes')
-    if (input.confirmation !== `发布 ${input.version}`) fail('confirmation-required')
-    if (input.version !== value.nextVersion || !semver(input.version)) fail('invalid-version')
-    await checkIdentity(cwd, value.repo)
-    await pluginCheck(cwd)
-    const tag = `v${input.version}`
-    if (await optional(cwd, 'git', ['rev-parse', tag])) fail('tag-exists')
-    packageJson = { ...packageJson, version: input.version }
-    await writeFile(join(cwd, 'package.json'), `${JSON.stringify(packageJson, null, 2)}\n`, 'utf8')
-    await command(cwd, 'git', ['add', '--', 'package.json'])
-    await command(cwd, 'git', ['diff', '--cached', '--check'])
-    await command(cwd, 'git', ['commit', '-m', `chore(release): ${input.version}`])
-    try { await command(cwd, 'git', ['push']) } catch (error) { fail('release-push-failed', error.detail) }
-    await command(cwd, 'git', ['tag', '-a', tag, '-m', tag])
-    try { await command(cwd, 'git', ['push', 'origin', tag]) } catch (error) { fail('tag-push-failed', error.detail) }
-    const packDir = await mkdtemp(join(tmpdir(), `${input.name}-release-`))
-    const packed = await command(cwd, 'npm', ['pack', '--pack-destination', packDir])
-    const asset = join(packDir, `${input.name}.tgz`)
-    await rename(join(packDir, packed.split('\n').at(-1)), asset)
-    const notes = [`Release ${tag}.`, '', 'Install:', '```bash', `dsh plugin add https://github.com/${value.repo}/releases/latest/download/${input.name}.tgz`, '', `dsh plugin add github:${value.repo}#${tag}`, '```'].join('\n')
-    const notesFile = join(packDir, 'notes.md')
-    await writeFile(notesFile, notes, 'utf8')
-    try { await command(cwd, 'gh', ['release', 'create', tag, '--repo', value.repo, '--title', tag, '--notes-file', notesFile, asset]) }
-    catch (error) { fail('release-create-failed', error.detail) }
-    const release = JSON.parse(await command(cwd, 'gh', ['release', 'view', tag, '--repo', value.repo, '--json', 'tagName,isDraft,isPrerelease,assets,url']))
-    if (release.tagName !== tag || release.isDraft || release.isPrerelease || !release.assets?.some(item => item.name === `${input.name}.tgz`)) fail('release-unconfirmed')
-    value = await auditRepository(cwd, packageJson)
-    return { repository: value, release }
-  })
+async function bindSession(name, sessionId) {
+  await repository(name)
+  if (typeof sessionId !== 'string' || !/^[a-zA-Z0-9_-]{8,200}$/.test(sessionId)) fail('invalid-session')
+  const state = await readState()
+  const next = { bindings: { ...state.bindings, [name]: sessionId } }
+  await writeState(next)
+  return { name, sessionId }
 }
 
 function send(res, status, value) {
@@ -268,8 +203,7 @@ export function apply(ctx) {
         if (req.method !== 'POST') { send(res, 405, { error: 'method-not-allowed' }); return }
         const input = await body(req)
         if (input.action === 'details') { send(res, 200, await details(input.name)); return }
-        if (input.action === 'commit-push') { send(res, 200, await commitAndPush(input)); return }
-        if (input.action === 'release') { send(res, 200, await releaseRepository(input)); return }
+        if (input.action === 'bind-session') { send(res, 200, await bindSession(input.name, input.sessionId)); return }
         send(res, 400, { error: 'invalid-action' })
       } catch (error) {
         if (!res.destroyed) send(res, 400, { error: error.code || 'failed', detail: error.detail || error.message })
