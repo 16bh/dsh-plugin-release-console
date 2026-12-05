@@ -68,10 +68,12 @@ window.__ModuleLoader__.load({
       const worktree = repo.files?.length ? repo.files.map(file => `${file.code} ${file.path}`).join('\n') : '干净'
       const prompt = [
         `你是 DSH 插件 ${repo.name} 的长期维护会话。插件仓库位于本机插件根目录下的 ${repo.name}。`,
+        `当前 Git 远端：${repo.remote || '未配置'}。`,
         `先分析从 ${repo.tag || '首次发布'} 到当前 HEAD 的未发布改动，并说明下一步建议。`,
         '只依据下面的提交标题和文件统计，不要猜测未提供的代码细节。',
         '请用中文简洁输出三段：改了什么、是否值得现在发版、建议及理由。',
         '此后用户会在本会话继续要求检查、提交、推送或发版；届时请重新读取仓库实际状态，遵守仓库 AGENTS.md 与 DSH 插件发布规范，并在需要授权的动作前确认。',
+        repo.remote ? '仓库已有远端，操作前仍需核对 owner、分支、身份和待推送内容。' : '仓库尚无远端；如果用户要求推送或发版，先询问是创建新的 GitHub 仓库还是绑定已有仓库，再按 dsh-plugin-open-source-publish 规范处理。',
         '本条消息只做分析，不要自动提交、推送、打 tag 或创建 Release。',
         '', '未发布提交标题：', commits, '', '未发布提交的文件统计：', repo.releaseDiff || '无',
         '', '当前工作区：', worktree, '', '当前工作区文件统计：', repo.diff || '无',
@@ -161,7 +163,7 @@ window.__ModuleLoader__.load({
         h('span', null, h('strong', null, repo.name), h('small', null, `v${repo.version} · ${repo.branch}`)),
         h('span', { className: repo.dirty ? 'warning' : 'muted' }, repo.dirty ? `未提交 ${repo.dirty}` : '干净'),
         h('span', null, repo.sinceTag.length ? `发布后 ${repo.sinceTag.length} 次提交` : '无新提交'),
-        h('span', { className: repo.ahead || repo.behind ? 'warning' : 'success' }, repo.ahead == null ? '无上游' : repo.ahead || repo.behind ? `↑${repo.ahead} ↓${repo.behind}` : '已同步'),
+        h('span', { className: repo.remote ? repo.ahead || repo.behind ? 'warning' : 'success' : 'warning' }, repo.remote ? repo.ahead == null ? '无上游' : repo.ahead || repo.behind ? `↑${repo.ahead} ↓${repo.behind}` : '已同步' : '未配置'),
         h('span', { className: state.tone }, state.text))
     }
 
@@ -175,7 +177,7 @@ window.__ModuleLoader__.load({
           h('div', null, h('span', null, '工作区'), h('b', { className: repo.dirty ? 'warning' : 'success' }, repo.dirty ? `${repo.dirty} 个改动` : '干净')),
           h('div', null, h('span', null, '最新 tag'), h('b', null, repo.tag || '无')),
           h('div', null, h('span', null, '上次发布后的提交'), h('b', null, `${repo.sinceTag?.length || 0} 次`)),
-          h('div', null, h('span', null, '远端'), h('b', null, repo.ahead == null ? '未设置上游' : `领先 ${repo.ahead} / 落后 ${repo.behind}`)),
+          h('div', null, h('span', null, '远端'), h('b', null, repo.remote ? repo.ahead == null ? '未设置上游' : `领先 ${repo.ahead} / 落后 ${repo.behind}` : '未配置 GitHub origin')),
           h('div', null, h('span', null, 'DSH 会话'), h('b', null, repo.sessionId ? '已绑定' : '未绑定'))),
         h('div', { className: 'dsh-prc-card explanation' }, h('strong', null, '改动与建议'),
           repo.sinceTag?.length ? repo.sinceTag.slice(0, 4).map(subject => h('p', { key: subject }, subject)) : h('p', null, '上次发布后没有新提交。'),

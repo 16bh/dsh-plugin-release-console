@@ -74,7 +74,7 @@ async function statusFiles(cwd) {
 async function auditRepository(cwd, packageJson) {
   const remote = await optional(cwd, 'git', ['remote', 'get-url', 'origin'])
   const parsedRemote = parseRemote(remote)
-  if (!parsedRemote || parsedRemote.owner.toLowerCase() !== owner.toLowerCase()) return null
+  if (remote && (!parsedRemote || parsedRemote.owner.toLowerCase() !== owner.toLowerCase())) return null
   const branch = await optional(cwd, 'git', ['branch', '--show-current']) || '(detached)'
   const head = await command(cwd, 'git', ['rev-parse', 'HEAD'])
   const files = await statusFiles(cwd)
@@ -91,9 +91,12 @@ async function auditRepository(cwd, packageJson) {
     ahead = Number.isFinite(counts[1]) ? counts[1] : null
   }
   let release = null
-  try { release = JSON.parse(await command(cwd, 'gh', ['release', 'view', '--json', 'tagName,isDraft,isPrerelease,assets,url'])) } catch { /* optional */ }
-  const assetName = `${parsedRemote.repo}.tgz`
+  if (parsedRemote) {
+    try { release = JSON.parse(await command(cwd, 'gh', ['release', 'view', '--json', 'tagName,isDraft,isPrerelease,assets,url'])) } catch { /* optional */ }
+  }
+  const assetName = parsedRemote ? `${parsedRemote.repo}.tgz` : null
   const blockers = []
+  if (!parsedRemote) blockers.push('尚未配置 GitHub origin')
   if (!tag) blockers.push('尚无版本 tag')
   if (tag && tag.replace(/^v/, '') !== packageJson.version) blockers.push('package.json 与最新 tag 版本不一致')
   if (behind > 0) blockers.push(`落后远端 ${behind} 个提交`)
@@ -103,7 +106,7 @@ async function auditRepository(cwd, packageJson) {
     : subjects.length && types.every(type => deferredTypes.has(type)) ? 'defer' : 'none'
   return {
     name: packageJson.name, version: packageJson.version, branch, head, remote,
-    repo: `${parsedRemote.owner}/${parsedRemote.repo}`, files, dirty: files.length,
+    repo: parsedRemote ? `${parsedRemote.owner}/${parsedRemote.repo}` : null, files, dirty: files.length,
     tag, tagSha, sinceTag: subjects, releaseDiff, types, ahead, behind, release, blockers, suggestion,
     revision: revisionOf([head, JSON.stringify(files), String(ahead), String(behind), tag, packageJson.version]),
   }

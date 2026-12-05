@@ -1,6 +1,8 @@
-在 DSH 左侧栏打开「插件发布台」，可以查看本人在本机安装的 DSH 插件工作区、远端、tag 与 Release 状态。
+在 DSH 左侧栏打开「插件发布台」，可以查看本人在本机安装的 DSH 插件工作区、远端、tag 与 Release 状态。没有配置远端的本地开发插件也会显示；已经配置但不属于目标 GitHub owner 的仓库不会纳入。
 
 每个插件可绑定一个长期 DSH 维护会话。首次点击会创建并保存绑定，后续点击复用同一会话，把最新提交、工作区文件和变更统计发给当前 DSH Agent。提交、推送和发版由用户在该会话中继续要求 Agent 执行；面板自身不再提供 Git 写操作。
+
+无远端插件的维护会话会先确认是创建新的 GitHub 仓库还是绑定已有仓库，再按 DSH 插件开源与发布规范继续处理。
 
 插件默认扫描 `~/Documents/deepseek-harness/plugins`，可通过 `DSH_PLUGIN_ROOT` 修改；默认 GitHub owner 为 `16bh`，可通过 `DSH_PLUGIN_RELEASE_OWNER` 修改。
 
