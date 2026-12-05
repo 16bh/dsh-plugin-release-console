@@ -27,3 +27,5 @@ dsh plugin --profile desktop add /path/to/dsh-plugin-release-console
 ```
 
 默认扫描 `~/Documents/deepseek-harness/plugins`。可通过 `DSH_PLUGIN_ROOT` 和 `DSH_PLUGIN_RELEASE_OWNER` 覆盖扫描根目录与 GitHub owner。
+
+> **注意**：当前版本把默认 GitHub owner 写死为作者账号 `16bh`，并校验提交身份邮箱为 `13450647+16bh@users.noreply.github.com`。其他人使用时需改源码中的 `owner` 默认值与第 173 行的邮箱校验，或先等后续版本把这两处参数化。
