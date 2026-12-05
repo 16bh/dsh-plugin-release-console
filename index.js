@@ -84,6 +84,7 @@ async function auditRepository(cwd, packageJson) {
   const tag = (await optional(cwd, 'git', ['tag', '--merged', 'HEAD', '--sort=-v:refname'])).split('\n').find(item => semver(item)) || ''
   const tagSha = tag ? await optional(cwd, 'git', ['rev-list', '-n', '1', tag]) : ''
   const subjects = tag ? (await optional(cwd, 'git', ['log', '--format=%s', `${tag}..HEAD`])).split('\n').filter(Boolean) : []
+  const releaseDiff = tag ? await optional(cwd, 'git', ['diff', '--stat', `${tag}..HEAD`]) : ''
   const types = subjects.map(commitType)
   let ahead = null
   let behind = null
@@ -106,7 +107,7 @@ async function auditRepository(cwd, packageJson) {
   return {
     name: packageJson.name, version: packageJson.version, branch, head, remote,
     repo: `${parsedRemote.owner}/${parsedRemote.repo}`, files, dirty: files.length,
-    tag, tagSha, sinceTag: subjects, types, ahead, behind, release, blockers, suggestion,
+    tag, tagSha, sinceTag: subjects, releaseDiff, types, ahead, behind, release, blockers, suggestion,
     nextVersion: nextPatch(packageJson.version),
     revision: revisionOf([head, JSON.stringify(files), String(ahead), String(behind), tag, packageJson.version]),
   }
