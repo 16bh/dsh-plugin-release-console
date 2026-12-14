@@ -228,9 +228,8 @@ async function body(req) {
 export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: route,
-    async handler(req, res) {
-      const admission = ctx.connection.admit(req)
-      if (admission.peer?.principal.kind !== 'owner' || req.headers['x-dsh-plugin-release-console'] !== '1') {
+    async handler(req, res, peer) {
+      if (peer?.principal.kind !== 'owner' || req.headers['x-dsh-plugin-release-console'] !== '1') {
         send(res, 403, { error: 'forbidden' }); return
       }
       try {
